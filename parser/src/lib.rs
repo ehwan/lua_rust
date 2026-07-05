@@ -82,7 +82,7 @@ pub use statement::StmtWhile;
 pub use lua_tokenizer::Tokenizer;
 
 pub use parser::ChunkOrExpressionsContext as Context;
-pub use parser::ChunkOrExpressionsParser as Parser;
+pub use parser::Parser;
 
 /// for interpreter to handle both chunk and expression
 #[derive(Debug, Clone)]

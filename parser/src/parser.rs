@@ -9,7 +9,7 @@ use crate::statement;
 use crate::Statement;
 use crate::Span;
 use crate::SpannedString;
-use crate::ParseError;
+use crate::ParseError as LuaParseError;
 use crate::ChunkOrExpressions;
 
 macro_rules! new_binary_node {
@@ -44,7 +44,7 @@ macro_rules! new_unary_node {
 %glr;
 %lalr;
 %tokentype Token;
-%error ParseError;
+%error LuaParseError;
 
 
 %token ident Token { token_type: TokenType::Ident(_), .. };
@@ -392,7 +392,7 @@ Attrib(Option<statement::Attrib>)
             "const" => Some(statement::Attrib::Const),
             "close" => Some(statement::Attrib::Close),
             _ => {
-                return Err( ParseError::UnknownAttribute(s) );
+                return Err( LuaParseError::UnknownAttribute(s) );
             }
         }
     }
