@@ -9,7 +9,7 @@ pub enum ParseError {
     TokenizeError(TokenizeError),
     /// error when feeding token to parser
     InvalidToken(InvalidToken),
-    /// when there are multiple possible paths to parse (in GLR parser).
+    /// when the input does not yield exactly one complete chunk.
     /// normally, this should not happen
     Ambiguous,
 

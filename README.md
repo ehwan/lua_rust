@@ -4,7 +4,7 @@
 
 lua syntax parser & runtime interpreter in Rust
 
- - LALR(1), GLR parser with [RustyLR](https://github.com/ehwan/RustyLR)
+ - LALR tables and depth-first backtracking with [RustyLR 5](https://github.com/ehwan/RustyLR)
  - syntax referenced from [lua 5.4 reference manual](https://www.lua.org/manual/5.4/manual.html)
  - ***Greatly in progress***
     - grammar fully implemented
@@ -12,6 +12,19 @@ lua syntax parser & runtime interpreter in Rust
 
 ## Cargo Features
  - `32bit`: use 32bit integer and float for `lua numeric` type
+
+## Regenerating the parser
+
+Cargo builds the checked-in Rust module. After editing the [Lua grammar](parser/src/parser.rustylr), regenerate it with `rustylr` 2.0.x for the `rusty_lr` 5.0.x runtime.
+
+```sh
+cargo install rustylr --version '~2.0.0'
+rustylr parser/src/parser.rustylr parser/src/parser_expanded.rs
+rustfmt --edition 2021 parser/src/parser_expanded.rs
+cargo test --workspace
+```
+
+The grammar intentionally accepts a standalone call such as `f()` as both a statement and an expression. The REPL prefers the expression so it can print the return values. File parsing keeps only the statement interpretation.
 
 ## How to use
 

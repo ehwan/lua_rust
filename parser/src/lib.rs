@@ -15,9 +15,8 @@
 
 mod error;
 mod expression;
-mod statement;
-// mod parser;
 mod parser_expanded;
+mod statement;
 use parser_expanded as parser;
 mod spannedstring;
 
@@ -98,71 +97,54 @@ pub fn parse_str(source: &str) -> Result<Block, ParseError> {
 
 /// parse lua source code to AST
 pub fn parse_bytes(source: &[u8]) -> Result<Block, ParseError> {
-    let tokenizer = Tokenizer::from_bytes(source);
-    let mut context = parser::ChunkOrExpressionsContext::new(());
-
-    for token in tokenizer.into_iter() {
-        let token = match token {
-            Ok(token) => token,
-            Err(e) => {
-                return Err(ParseError::TokenizeError(e));
-            }
-        };
-
-        match context.feed(token) {
-            Ok(_) => {}
-            Err(err) => {
-                let (expected_terms, expected_nonterms) = context.expected_token_str();
-                let error = InvalidToken {
-                    token: Some(err.term.into_term().unwrap()),
-                    expected: expected_terms.collect(),
-                    expected_nonterm: expected_nonterms.collect(),
-                };
-                return Err(ParseError::InvalidToken(error));
-                // parser::ChunkOrExpressionsParseError::ReduceAction(reduce_actions) => {
-                //     return Err(reduce_actions.into_iter().next().unwrap());
-                // }
-            }
+    let mut context = Context::new(());
+    for token in Tokenizer::from_bytes(source) {
+        let token = token.map_err(ParseError::TokenizeError)?;
+        if let Err(err) = context.feed(token) {
+            return Err(parse_error(err, context.expected_token_str()));
         }
     }
 
-    let mut block = None;
+    let expected = context.expected_token_str();
+    let results = context
+        .accept_all()
+        .map_err(|err| parse_error(err, expected))?;
+    // Calls can also be expressions in the REPL. Only count complete chunks here.
+    let mut blocks = results.filter_map(|(result, _)| match result {
+        ChunkOrExpressions::Chunk(block) => Some(block),
+        ChunkOrExpressions::Expressions(_) => None,
+    });
+    let block = blocks.next().ok_or(ParseError::Ambiguous)?;
+    if blocks.next().is_some() {
+        return Err(ParseError::Ambiguous);
+    }
+    Ok(block)
+}
 
-    let (expected_terms, expected_nonterms) = context.expected_token_str();
-    let res = context.accept_all();
-    match res {
-        Ok(matched) => {
-            for (matched, _) in matched {
-                match matched {
-                    ChunkOrExpressions::Chunk(block_) => {
-                        if block.is_some() {
-                            return Err(ParseError::Ambiguous);
-                        }
-                        block = Some(block_);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Err(_) => {
-            let error = InvalidToken {
-                token: None,
-                expected: expected_terms.collect(),
-                expected_nonterm: expected_nonterms.collect(),
-            };
-            return Err(ParseError::InvalidToken(error));
+fn parse_error(
+    err: parser::ParseError,
+    (terms, nonterms): (
+        impl Iterator<Item = &'static str>,
+        impl Iterator<Item = &'static str>,
+    ),
+) -> ParseError {
+    use rusty_lr::parser::nondeterministic::ParseErrorBranch;
+    for branch in err.branch_errors {
+        if let ParseErrorBranch::ReduceAction { source, .. } = branch {
+            return source;
         }
     }
-
-    if let Some(block) = block {
-        Ok(block)
-    } else {
-        Err(ParseError::Ambiguous)
-    }
+    ParseError::InvalidToken(InvalidToken {
+        token: err.term.into_term(),
+        expected: terms.collect(),
+        expected_nonterm: nonterms.collect(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn parses_table_constructor_with_trailing_field_separator() {
         let source = r#"
@@ -172,5 +154,81 @@ mod tests {
         "#;
 
         assert!(crate::parse_str(source).is_ok());
+    }
+
+    #[test]
+    fn parses_method_names_variadic_parameters_and_mixed_fields() {
+        let block =
+            parse_str("function a.b:c(x, y, ...) return {x; y, [1] = 2;}, ... end").unwrap();
+        let Statement::FunctionDefinition(f) = &block.statements[0] else {
+            panic!()
+        };
+        assert_eq!(f.name.names.len(), 2);
+        assert_eq!(f.name.colon.as_ref().unwrap().as_str(), "c");
+        assert_eq!(f.body.parameters.names.len(), 2);
+        assert!(f.body.parameters.variadic);
+        let values = &f.body.block.return_statement.as_ref().unwrap().values;
+        assert!(
+            matches!(values.as_slice(), [Expression::Table(table), Expression::Variadic(_)]
+            if table.fields.len() == 3)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_list_items() {
+        for source in [
+            "return {,}",
+            "return {x;;}",
+            "f(x,)",
+            "local x, = 1",
+            "a, = 1",
+            "function f(x,) end",
+        ] {
+            assert!(parse_str(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn preserves_both_repl_interpretations_of_a_call() {
+        let mut ctx = Context::new(());
+        for token in Tokenizer::from_bytes(b"a:b(1, 2)") {
+            ctx.feed(token.unwrap()).unwrap();
+        }
+        let results: Vec<_> = ctx.accept_all().unwrap().map(|(value, _)| value).collect();
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .any(|v| matches!(v, ChunkOrExpressions::Chunk(_))));
+        assert!(results
+            .iter()
+            .any(|v| matches!(v, ChunkOrExpressions::Expressions(_))));
+    }
+
+    #[test]
+    fn reports_invalid_attributes_at_eof_and_before_an_initializer() {
+        for source in ["local x <bad>", "local x <bad> = 1"] {
+            assert!(
+                matches!(parse_str(source), Err(ParseError::UnknownAttribute(name)) if name.as_str() == "bad")
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_power_right_associative_and_multiplication_above_addition() {
+        let block = parse_str("a, b = 1 + 2 * 3, 4 ^ 5 ^ 6").unwrap();
+        let Statement::Assignment(assignment) = &block.statements[0] else {
+            panic!()
+        };
+        assert_eq!(assignment.lhs.len(), 2);
+        let [Expression::Binary(ExprBinary::Add(sum)), Expression::Binary(ExprBinary::Pow(power))] =
+            assignment.rhs.as_slice()
+        else {
+            panic!()
+        };
+        assert!(matches!(&*sum.rhs, Expression::Binary(ExprBinary::Mul(_))));
+        assert!(matches!(
+            &*power.rhs,
+            Expression::Binary(ExprBinary::Pow(_))
+        ));
     }
 }

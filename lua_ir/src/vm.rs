@@ -118,8 +118,7 @@ impl LuaEnv {
             .take()
             .unwrap()
             .accept_all()
-            .ok()
-            .unwrap();
+            .map_err(|err| RuntimeError::Custom(err.to_string().into()))?;
 
         let mut matched_stmt = None;
         let mut matched_expr = None;
@@ -1754,5 +1753,18 @@ impl Chunk {
             label_map: Vec::new(),
             stack_size: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LuaEnv;
+
+    #[test]
+    fn repl_recovers_after_a_rejected_attribute_at_eof() {
+        let mut env = LuaEnv::new();
+        assert!(env.feed_line(b"local x <bad>").is_err());
+        assert!(!env.is_feed_pending());
+        env.feed_line(b"local x = 1").unwrap();
     }
 }
